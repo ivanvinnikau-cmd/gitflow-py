@@ -1,0 +1,90 @@
+name: Security
+
+on:
+  workflow_call:
+
+jobs:
+  sast_bandit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Run Bandit
+        run: |
+          pip install --no-cache-dir bandit==1.8.0
+          bandit -ll -ii -r app -f json -o bandit-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bandit-report
+          path: bandit-report.json
+
+  sca_trivy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Trivy FS scan
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/repo" \
+            -w /repo \
+            aquasec/trivy:0.77.0 \
+            fs --exit-code 1 --severity HIGH,CRITICAL -f json -o trivy-report.json .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-report
+          path: trivy-report.json
+
+  secrets_trufflehog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run TruffleHog
+        run: |
+          printf '^\.git/\n' > /tmp/th-exclude.txt
+          set +e
+          docker run --rm \
+            -v "${{ github.workspace }}:/repo" \
+            -v "/tmp/th-exclude.txt:/tmp/th-exclude.txt:ro" \
+            -w /repo \
+            trufflesecurity/trufflehog:3.100.1 \
+            filesystem . --exclude-paths=/tmp/th-exclude.txt --fail --json > /tmp/trufflehog-report.json
+          EXIT_CODE=$?
+          mv /tmp/trufflehog-report.json trufflehog-report.json
+          exit $EXIT_CODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trufflehog-report
+          path: trufflehog-report.json
+
+  upload_defectdojo:
+    runs-on: ubuntu-latest
+    needs: [sast_bandit, sca_trivy, secrets_trufflehog]
+    if: always()
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bandit-report
+      - uses: actions/download-artifact@v4
+        with:
+          name: trivy-report
+      - uses: actions/download-artifact@v4
+        with:
+          name: trufflehog-report
+      - name: Upload scan reports to DefectDojo
+        env:
+          DEFECT_DOJO_URL: ${{ secrets.DEFECT_DOJO_URL }}
+          DEFECT_DOJO_API_KEY: ${{ secrets.DEFECT_DOJO_API_KEY }}
+          ENGAGEMENT_NAME: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if [ -z "$DEFECT_DOJO_URL" ] || [ -z "$DEFECT_DOJO_API_KEY" ]; then
+            echo "DefectDojo secrets not configured, skipping upload."
+            exit 0
+          fi
+          curl -sS --fail-with-body -H "Authorization: Token $DEFECT_DOJO_API_KEY" -F"file=@bandit-report.json" -F"scan_type=Bandit Scan" -F"product_type_name=Research and Development" -F"product_name=My test asset" -F"engagement_name=$ENGAGEMENT_NAME" -F"auto_create_context=true" -F"active=true" -X POST "$DEFECT_DOJO_URL/api/v2/import-scan/"
+          curl -sS --fail-with-body -H "Authorization: Token $DEFECT_DOJO_API_KEY" -F"file=@trivy-report.json" -F"scan_type=Trivy Scan" -F"product_type_name=Research and Development" -F"product_name=My test asset" -F"engagement_name=$ENGAGEMENT_NAME" -F"auto_create_context=true" -F"active=true" -X POST "$DEFECT_DOJO_URL/api/v2/import-scan/"
+          curl -sS --fail-with-body -H "Authorization: Token $DEFECT_DOJO_API_KEY" -F"file=@trufflehog-report.json" -F"scan_type=Trufflehog Scan" -F"product_type_name=Research and Development" -F"product_name=My test asset" -F"engagement_name=$ENGAGEMENT_NAME" -F"auto_create_context=true" -F"active=true" -X POST "$DEFECT_DOJO_URL/api/v2/import-scan/"

@@ -1,0 +1,64 @@
+name: Deploy EC2
+
+on:
+  workflow_call:
+    inputs:
+      environment_name:
+        required: true
+        type: string
+      container_name:
+        required: true
+        type: string
+      host_port:
+        required: true
+        type: string
+      image_tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy_ec2:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment_name }}
+    steps:
+      - name: Deploy container over SSH and check /health
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          WORK_DIR: ${{ secrets.WORK_DIR }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          APP_CONTAINER_NAME: ${{ inputs.container_name }}
+          APP_HOST_PORT: ${{ inputs.host_port }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -H "$SERVER_IP" >> ~/.ssh/known_hosts
+
+          ssh "$SERVER_USER@$SERVER_IP" "
+            set -e
+            mkdir -p '$WORK_DIR'
+            cd '$WORK_DIR'
+            echo '$REGISTRY_TOKEN' | docker login ghcr.io -u '$REGISTRY_USER' --password-stdin
+            docker pull '$IMAGE_TAG'
+            docker stop '$APP_CONTAINER_NAME' 2>/dev/null || true
+            docker rm '$APP_CONTAINER_NAME' 2>/dev/null || true
+            docker run -d \
+              --name '$APP_CONTAINER_NAME' \
+              --restart unless-stopped \
+              -p '${APP_HOST_PORT}:8000' \
+              '$IMAGE_TAG'
+            echo '$IMAGE_TAG' > '${APP_CONTAINER_NAME}.image'
+            sleep 3
+            docker ps --filter name='^/${APP_CONTAINER_NAME}\$' --filter status=running | grep -q '$APP_CONTAINER_NAME'
+          "
+
+          curl -fsS "http://${SERVER_IP}:${APP_HOST_PORT}/health"
