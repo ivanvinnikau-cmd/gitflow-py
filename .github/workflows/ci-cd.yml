@@ -1,0 +1,75 @@
+name: CI/CD Pipeline
+
+on:
+  pull_request:
+  push:
+    branches:
+      - develop
+      - main
+      - "release/**"
+      - "hotfix/**"
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  quality:
+    uses: ./.github/workflows/quality.yml
+
+  security:
+    needs: [quality]
+    uses: ./.github/workflows/security.yml
+    secrets: inherit
+
+  build:
+    needs: [quality, security]
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
+
+  deploy_dev:
+    needs: [build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment_name: dev
+      container_name: gitflow-app-dev
+      host_port: "8001"
+      image_tag: ${{ needs.build.outputs.image_tag }}
+    secrets: inherit
+
+  deploy_test:
+    needs: [build]
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/hotfix/'))
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment_name: test
+      container_name: gitflow-app-test
+      host_port: "8002"
+      image_tag: ${{ needs.build.outputs.image_tag }}
+    secrets: inherit
+
+  deploy_stage:
+    needs: [build, deploy_test]
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/hotfix/'))
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment_name: stage
+      container_name: gitflow-app-stage
+      host_port: "8003"
+      image_tag: ${{ needs.build.outputs.image_tag }}
+    secrets: inherit
+
+  deploy_prod:
+    needs: [build]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment_name: production
+      container_name: gitflow-app-prod
+      host_port: "8000"
+      image_tag: ${{ needs.build.outputs.image_tag }}
+    secrets: inherit
